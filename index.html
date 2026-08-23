@@ -256,6 +256,8 @@
   }
   .field-chip input{accent-color:var(--teal-600);width:15px;height:15px;cursor:pointer;}
   .field-chip.checked{background:var(--teal-100);border-color:var(--teal-600);color:var(--teal-600);}
+  .field-chip.disabled{opacity:.4;cursor:not-allowed;}
+  .field-chip.disabled input{cursor:not-allowed;}
 
   .table-wrap{
     overflow-x:auto;
@@ -312,6 +314,7 @@
     font-size:12.5px;font-weight:700;color:var(--ink-500);
     margin-bottom:10px;letter-spacing:.02em;
   }
+  #statFieldNote{margin-bottom:22px;}
   .chart-grid .empty-hint{grid-column:1 / -1;}
 
   .total-card{
@@ -454,14 +457,15 @@
       <div class="block-head">
         <span class="eyebrow">STEP 03</span>
         <h2>統計分析與匯出</h2>
-        <p>勾選想統計的欄位（可複選），系統會依所選欄位分別產出對應的人數分布圖，下載的檔案只會包含您勾選的統計結果。</p>
+        <p>畫面上最多可勾選 2 個欄位預覽圖表；下載的 PDF／Excel 會自動涵蓋檔案內「所有欄位」的完整統計，不受畫面預覽勾選限制。</p>
       </div>
 
       <div id="section3Empty" class="empty-hint">請先完成檔案解析，統計圖表將顯示於此</div>
 
       <div id="section3Body" style="display:none;">
-        <div class="stat-field-label">選擇要統計的欄位（可複選）</div>
+        <div class="stat-field-label">選擇要預覽的欄位（最多 2 個）</div>
         <div class="field-toggles" id="statFieldToggles"></div>
+        <div class="row-count" id="statFieldNote">下載檔案將包含所有欄位的統計結果，與此處預覽勾選無關。</div>
 
         <div id="statsExportArea">
           <div class="total-card">
@@ -831,10 +835,12 @@
     $("rowCount").textContent = "共解析 " + state.rows.length + " 筆資料　·　目前顯示 " + activeHeaders.length + " / " + state.headers.length + " 個欄位";
   }
 
-  /* ---------------- 統計欄位清單（可複選） ---------------- */
+  /* ---------------- 統計欄位清單（畫面預覽用，最多 2 個） ---------------- */
+  const MAX_PREVIEW_FIELDS = 2;
+
   function guessDefaultStatFields(headers){
     const keywords = ["性別","地點","院所","單位","學校","診所","接種點","劑別","劑次"];
-    return headers.filter(h=> keywords.some(k=> h.includes(k)));
+    return headers.filter(h=> keywords.some(k=> h.includes(k))).slice(0, MAX_PREVIEW_FIELDS);
   }
 
   function renderStatFieldToggles(){
@@ -844,19 +850,30 @@
     if(!available.length){
       const hint = document.createElement("div");
       hint.className = "empty-hint";
-      hint.textContent = "請先於上方勾選欄位，這裡才會列出可統計的項目";
+      hint.textContent = "請先於上方勾選欄位，這裡才會列出可預覽的項目";
       wrap.appendChild(hint);
       return;
     }
+    const limitReached = state.statFields.size >= MAX_PREVIEW_FIELDS;
     available.forEach(h=>{
+      const isChecked = state.statFields.has(h);
       const label = document.createElement("label");
-      label.className = "field-chip" + (state.statFields.has(h) ? " checked" : "");
+      label.className = "field-chip" + (isChecked ? " checked" : "") + ((!isChecked && limitReached) ? " disabled" : "");
       const cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.checked = state.statFields.has(h);
+      cb.checked = isChecked;
+      cb.disabled = !isChecked && limitReached;
       cb.addEventListener("change", ()=>{
-        if(cb.checked) state.statFields.add(h); else state.statFields.delete(h);
-        label.classList.toggle("checked", cb.checked);
+        if(cb.checked){
+          if(state.statFields.size >= MAX_PREVIEW_FIELDS){
+            cb.checked = false;
+            return;
+          }
+          state.statFields.add(h);
+        } else {
+          state.statFields.delete(h);
+        }
+        renderStatFieldToggles();
         renderStatCharts();
       });
       const span = document.createElement("span");
@@ -949,44 +966,137 @@
     renderStatCharts();
   }
 
-  /* ---------------- 匯出：Excel（僅包含目前勾選的統計欄位） ---------------- */
-  $("btnExportExcel").addEventListener("click", ()=>{
-    if(!state.rows.length) return;
-    const fields = getActiveStatFields();
-    if(!fields.length){
-      alert("請至少勾選一個統計欄位後再下載");
-      return;
-    }
-    const wb = XLSX.utils.book_new();
-
-    const summaryRows = [];
-    summaryRows.push({ 統計欄位:"接種名冊總筆數", 選項:"—", 人數: state.rows.length });
-    fields.forEach(field=>{
+  /* ---------------- 匯出用：完整統計（涵蓋檔案內所有欄位） ---------------- */
+  function buildFullSummaryRows(){
+    const rows = [{ 統計欄位:"接種名冊總筆數", 選項:"—", 人數: state.rows.length }];
+    state.headers.forEach(field=>{
       frequencyMap(field).forEach(([opt,count])=>{
-        summaryRows.push({ 統計欄位: field, 選項: opt, 人數: count });
+        rows.push({ 統計欄位: field, 選項: opt, 人數: count });
       });
     });
-    const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+    return rows;
+  }
+
+  /* ---------------- 匯出：Excel（涵蓋所有欄位） ---------------- */
+  $("btnExportExcel").addEventListener("click", ()=>{
+    if(!state.rows.length) return;
+    const wb = XLSX.utils.book_new();
+    const wsSummary = XLSX.utils.json_to_sheet(buildFullSummaryRows());
     XLSX.utils.book_append_sheet(wb, wsSummary, "統計摘要");
 
     const dateStr = new Date().toISOString().slice(0,10);
     XLSX.writeFile(wb, "HPV疫苗接種統計_" + dateStr + ".xlsx");
   });
 
-  /* ---------------- 匯出：PDF ---------------- */
+  /* ---------------- 匯出：PDF（涵蓋所有欄位，於畫面外建立完整版面後截圖） ---------------- */
+  async function buildPdfExportNode(){
+    const node = document.createElement("div");
+    node.style.position = "fixed";
+    node.style.left = "-10000px";
+    node.style.top = "0";
+    node.style.width = "900px";
+    node.style.background = "#ffffff";
+    node.style.padding = "32px";
+    node.style.fontFamily = "'Noto Sans TC', sans-serif";
+
+    const title = document.createElement("h2");
+    title.textContent = "HPV 疫苗接種統計報表";
+    title.style.color = "#0B2545";
+    title.style.margin = "0 0 6px";
+    title.style.fontSize = "22px";
+    node.appendChild(title);
+
+    const dateLine = document.createElement("div");
+    dateLine.textContent = "產出日期：" + new Date().toLocaleDateString("zh-TW");
+    dateLine.style.color = "#5A6B85";
+    dateLine.style.fontSize = "13px";
+    dateLine.style.marginBottom = "20px";
+    node.appendChild(dateLine);
+
+    const totalCard = document.createElement("div");
+    totalCard.className = "total-card";
+    totalCard.style.marginBottom = "22px";
+    totalCard.innerHTML =
+      '<div class="num">' + state.rows.length + '</div>' +
+      '<div class="label">接種名冊解析總筆數</div>';
+    node.appendChild(totalCard);
+
+    const grid = document.createElement("div");
+    grid.className = "chart-grid";
+    grid.style.display = "grid";
+    grid.style.gridTemplateColumns = "repeat(2, 1fr)";
+    grid.style.gap = "18px";
+    node.appendChild(grid);
+
+    document.body.appendChild(node);
+
+    const tempCharts = [];
+    state.headers.forEach(field=>{
+      const card = document.createElement("div");
+      card.className = "chart-card";
+
+      const h3 = document.createElement("h3");
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      h3.appendChild(dot);
+      h3.appendChild(document.createTextNode(field + " 分布"));
+
+      const box = document.createElement("div");
+      box.className = "canvas-box";
+      box.style.height = "220px";
+      const canvas = document.createElement("canvas");
+      box.appendChild(canvas);
+
+      card.appendChild(h3);
+      card.appendChild(box);
+      grid.appendChild(card);
+
+      const data = frequencyMap(field);
+      const chart = new Chart(canvas.getContext("2d"), {
+        type: "bar",
+        data: {
+          labels: data.map(d=>d[0]),
+          datasets: [{
+            label: field,
+            data: data.map(d=>d[1]),
+            backgroundColor: data.map((_,i)=> chartColors[i % chartColors.length]),
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: false,
+          animation: false,
+          plugins: { legend: { display:false } },
+          scales: { y: { beginAtZero:true, ticks:{ precision:0 } } }
+        },
+        width: 400,
+        height: 220
+      });
+      tempCharts.push(chart);
+    });
+
+    // 等待所有圖表完成繪製
+    await new Promise(resolve=> setTimeout(resolve, 350));
+
+    return {
+      node,
+      cleanup(){
+        tempCharts.forEach(c=> c.destroy());
+        document.body.removeChild(node);
+      }
+    };
+  }
+
   $("btnExportPdf").addEventListener("click", async ()=>{
     if(!state.rows.length) return;
-    if(!getActiveStatFields().length){
-      alert("請至少勾選一個統計欄位後再下載");
-      return;
-    }
     const btn = $("btnExportPdf");
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "產出中…";
+    let exportHandle = null;
     try{
-      const target = $("statsExportArea");
-      const canvas = await html2canvas(target, {scale:2, backgroundColor:"#ffffff"});
+      exportHandle = await buildPdfExportNode();
+      const canvas = await html2canvas(exportHandle.node, {scale:2, backgroundColor:"#ffffff"});
       const imgData = canvas.toDataURL("image/png");
       const { jsPDF } = window.jspdf;
       const pdf = new jsPDF("p","mm","a4");
@@ -996,12 +1106,8 @@
       let heightLeft = imgHeight;
       let position = margin;
 
-      pdf.setFontSize(14);
-      pdf.text("HPV 疫苗接種統計報表", margin, margin);
-      position = margin + 8;
-
       pdf.addImage(imgData, "PNG", margin, position, imgWidth, imgHeight);
-      heightLeft -= (pageHeight - position - margin);
+      heightLeft -= (pageHeight - margin*2);
 
       while(heightLeft > 0){
         position = heightLeft - imgHeight + margin;
@@ -1014,6 +1120,7 @@
     }catch(err){
       alert("PDF 產出失敗：" + (err.message||err));
     }finally{
+      if(exportHandle) exportHandle.cleanup();
       btn.disabled = false;
       btn.textContent = originalText;
     }
