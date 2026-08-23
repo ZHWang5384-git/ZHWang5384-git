@@ -308,6 +308,11 @@
     border:1px solid var(--line);background:#fff;font-size:14px;
     color:var(--ink-900);
   }
+  .stat-field-label{
+    font-size:12.5px;font-weight:700;color:var(--ink-500);
+    margin-bottom:10px;letter-spacing:.02em;
+  }
+  .chart-grid .empty-hint{grid-column:1 / -1;}
 
   .total-card{
     background:linear-gradient(135deg,var(--navy-900),var(--navy-700));
@@ -449,26 +454,14 @@
       <div class="block-head">
         <span class="eyebrow">STEP 03</span>
         <h2>統計分析與匯出</h2>
-        <p>依勾選欄位選擇統計對應欄位，即時產出圖表，並可下載 PDF 或 Excel 檔案。</p>
+        <p>勾選想統計的欄位（可複選），系統會依所選欄位分別產出對應的人數分布圖，下載的檔案只會包含您勾選的統計結果。</p>
       </div>
 
       <div id="section3Empty" class="empty-hint">請先完成檔案解析，統計圖表將顯示於此</div>
 
       <div id="section3Body" style="display:none;">
-        <div class="stat-selectors">
-          <div class="selector">
-            <label for="selGender">性別欄位</label>
-            <select id="selGender"></select>
-          </div>
-          <div class="selector">
-            <label for="selLocation">接種地點欄位</label>
-            <select id="selLocation"></select>
-          </div>
-          <div class="selector">
-            <label for="selDose">接種劑別欄位</label>
-            <select id="selDose"></select>
-          </div>
-        </div>
+        <div class="stat-field-label">選擇要統計的欄位（可複選）</div>
+        <div class="field-toggles" id="statFieldToggles"></div>
 
         <div id="statsExportArea">
           <div class="total-card">
@@ -476,20 +469,7 @@
             <div class="label">接種名冊解析總筆數</div>
           </div>
 
-          <div class="chart-grid">
-            <div class="chart-card">
-              <h3><span class="dot"></span>性別分布</h3>
-              <div class="canvas-box"><canvas id="chartGender"></canvas></div>
-            </div>
-            <div class="chart-card">
-              <h3><span class="dot"></span>接種地點分布</h3>
-              <div class="canvas-box"><canvas id="chartLocation"></canvas></div>
-            </div>
-            <div class="chart-card">
-              <h3><span class="dot"></span>接種劑別分布</h3>
-              <div class="canvas-box"><canvas id="chartDose"></canvas></div>
-            </div>
-          </div>
+          <div class="chart-grid" id="chartGrid"></div>
         </div>
 
         <div class="export-row">
@@ -517,6 +497,7 @@
     headers: [],
     rows: [],
     checked: new Set(),
+    statFields: new Set(),
     charts: {}
   };
 
@@ -762,12 +743,13 @@
       state.headers = result.headers;
       state.rows = result.rows;
       state.checked = new Set(result.headers);
+      state.statFields = new Set(guessDefaultStatFields(result.headers));
 
       setStatus("解析完成", "ok", false);
       setStep(2, true);
       renderFieldToggles();
       renderPreviewTable();
-      populateStatSelectors();
+      renderStatFieldToggles();
       computeAndRenderStats();
       $("section2Empty").style.display = "none";
       $("section2Body").style.display = "block";
@@ -795,10 +777,16 @@
       cb.type = "checkbox";
       cb.checked = state.checked.has(h);
       cb.addEventListener("change", ()=>{
-        if(cb.checked) state.checked.add(h); else state.checked.delete(h);
+        if(cb.checked){
+          state.checked.add(h);
+        } else {
+          state.checked.delete(h);
+          state.statFields.delete(h);
+        }
         label.classList.toggle("checked", cb.checked);
         renderPreviewTable();
-        populateStatSelectors();
+        renderStatFieldToggles();
+        renderStatCharts();
       });
       const span = document.createElement("span");
       span.textContent = h;
@@ -843,39 +831,39 @@
     $("rowCount").textContent = "共解析 " + state.rows.length + " 筆資料　·　目前顯示 " + activeHeaders.length + " / " + state.headers.length + " 個欄位";
   }
 
-  /* ---------------- 統計欄位選擇器 ---------------- */
-  function guessColumn(keywords){
-    const checked = state.headers.filter(h=> state.checked.has(h));
-    return checked.find(h=> keywords.some(k=> h.includes(k))) || "";
+  /* ---------------- 統計欄位清單（可複選） ---------------- */
+  function guessDefaultStatFields(headers){
+    const keywords = ["性別","地點","院所","單位","學校","診所","接種點","劑別","劑次"];
+    return headers.filter(h=> keywords.some(k=> h.includes(k)));
   }
 
-  function populateStatSelectors(){
-    const checked = state.headers.filter(h=> state.checked.has(h));
-    const selects = [
-      {id:"selGender", keywords:["性別"]},
-      {id:"selLocation", keywords:["地點","院所","單位","學校","診所","接種點"]},
-      {id:"selDose", keywords:["劑別","劑次","第"]}
-    ];
-    selects.forEach(cfg=>{
-      const sel = $(cfg.id);
-      const prevValue = sel.value;
-      sel.innerHTML = "";
-      const optNone = document.createElement("option");
-      optNone.value = "";
-      optNone.textContent = "— 未選擇 —";
-      sel.appendChild(optNone);
-      checked.forEach(h=>{
-        const opt = document.createElement("option");
-        opt.value = h;
-        opt.textContent = h;
-        sel.appendChild(opt);
+  function renderStatFieldToggles(){
+    const wrap = $("statFieldToggles");
+    wrap.innerHTML = "";
+    const available = state.headers.filter(h=> state.checked.has(h));
+    if(!available.length){
+      const hint = document.createElement("div");
+      hint.className = "empty-hint";
+      hint.textContent = "請先於上方勾選欄位，這裡才會列出可統計的項目";
+      wrap.appendChild(hint);
+      return;
+    }
+    available.forEach(h=>{
+      const label = document.createElement("label");
+      label.className = "field-chip" + (state.statFields.has(h) ? " checked" : "");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = state.statFields.has(h);
+      cb.addEventListener("change", ()=>{
+        if(cb.checked) state.statFields.add(h); else state.statFields.delete(h);
+        label.classList.toggle("checked", cb.checked);
+        renderStatCharts();
       });
-      if(checked.includes(prevValue)){
-        sel.value = prevValue;
-      } else {
-        sel.value = guessColumn(cfg.keywords);
-      }
-      sel.onchange = computeAndRenderStats;
+      const span = document.createElement("span");
+      span.textContent = h;
+      label.appendChild(cb);
+      label.appendChild(span);
+      wrap.appendChild(label);
     });
   }
 
@@ -892,81 +880,94 @@
 
   const chartColors = ["#0E7C7B","#153B6B","#E8734A","#D3963A","#5A6B85","#7FB2D9","#B96C9C","#67A65E"];
 
-  function renderChart(canvasId, cardBoxSelector, col, label){
-    const canvas = $(canvasId);
-    const box = canvas.closest(".chart-card").querySelector(".canvas-box");
+  function getActiveStatFields(){
+    // 依欄位原始順序排列，且只保留目前仍勾選（預覽）中的欄位
+    return state.headers.filter(h=> state.checked.has(h) && state.statFields.has(h));
+  }
 
-    if(state.charts[canvasId]){
-      state.charts[canvasId].destroy();
-      state.charts[canvasId] = null;
-    }
+  function renderStatCharts(){
+    const grid = $("chartGrid");
 
-    if(!col){
-      box.innerHTML = '<div class="no-data">請於上方選擇對應欄位以顯示' + label + '統計</div>';
+    Object.values(state.charts).forEach(c=>{ if(c) c.destroy(); });
+    state.charts = {};
+    grid.innerHTML = "";
+
+    const fields = getActiveStatFields();
+    if(!fields.length){
+      const hint = document.createElement("div");
+      hint.className = "empty-hint";
+      hint.textContent = "請勾選欲統計的欄位，圖表將顯示於此";
+      grid.appendChild(hint);
       return;
     }
-    if(!box.querySelector("canvas")){
-      box.innerHTML = "";
-      const c = document.createElement("canvas");
-      c.id = canvasId;
-      box.appendChild(c);
-    }
-    const freshCanvas = $(canvasId);
-    const data = frequencyMap(col);
-    state.charts[canvasId] = new Chart(freshCanvas.getContext("2d"), {
-      type: "bar",
-      data: {
-        labels: data.map(d=>d[0]),
-        datasets: [{
-          label: label,
-          data: data.map(d=>d[1]),
-          backgroundColor: data.map((_,i)=> chartColors[i % chartColors.length]),
-          borderRadius: 6
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { display:false } },
-        scales: {
-          y: { beginAtZero:true, ticks:{ precision:0 } }
+
+    fields.forEach(field=>{
+      const card = document.createElement("div");
+      card.className = "chart-card";
+
+      const h3 = document.createElement("h3");
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      h3.appendChild(dot);
+      h3.appendChild(document.createTextNode(field + " 分布"));
+
+      const box = document.createElement("div");
+      box.className = "canvas-box";
+      const canvas = document.createElement("canvas");
+      box.appendChild(canvas);
+
+      card.appendChild(h3);
+      card.appendChild(box);
+      grid.appendChild(card);
+
+      const data = frequencyMap(field);
+      state.charts[field] = new Chart(canvas.getContext("2d"), {
+        type: "bar",
+        data: {
+          labels: data.map(d=>d[0]),
+          datasets: [{
+            label: field,
+            data: data.map(d=>d[1]),
+            backgroundColor: data.map((_,i)=> chartColors[i % chartColors.length]),
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display:false } },
+          scales: {
+            y: { beginAtZero:true, ticks:{ precision:0 } }
+          }
         }
-      }
+      });
     });
   }
 
   function computeAndRenderStats(){
     $("totalCount").textContent = state.rows.length;
-    renderChart("chartGender", null, $("selGender").value, "性別");
-    renderChart("chartLocation", null, $("selLocation").value, "接種地點");
-    renderChart("chartDose", null, $("selDose").value, "接種劑別");
+    renderStatCharts();
   }
 
-  /* ---------------- 匯出：Excel ---------------- */
+  /* ---------------- 匯出：Excel（僅包含目前勾選的統計欄位） ---------------- */
   $("btnExportExcel").addEventListener("click", ()=>{
     if(!state.rows.length) return;
+    const fields = getActiveStatFields();
+    if(!fields.length){
+      alert("請至少勾選一個統計欄位後再下載");
+      return;
+    }
     const wb = XLSX.utils.book_new();
 
     const summaryRows = [];
-    summaryRows.push({ 類別:"接種名冊總筆數", 選項:"—", 人數: state.rows.length });
-    [["性別", $("selGender").value], ["接種地點", $("selLocation").value], ["接種劑別", $("selDose").value]]
-      .forEach(([label, col])=>{
-        if(!col) return;
-        frequencyMap(col).forEach(([opt,count])=>{
-          summaryRows.push({ 類別: label, 選項: opt, 人數: count });
-        });
+    summaryRows.push({ 統計欄位:"接種名冊總筆數", 選項:"—", 人數: state.rows.length });
+    fields.forEach(field=>{
+      frequencyMap(field).forEach(([opt,count])=>{
+        summaryRows.push({ 統計欄位: field, 選項: opt, 人數: count });
       });
+    });
     const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
     XLSX.utils.book_append_sheet(wb, wsSummary, "統計摘要");
-
-    const activeHeaders = state.headers.filter(h=> state.checked.has(h));
-    const detailRows = state.rows.map(r=>{
-      const o = {};
-      activeHeaders.forEach(h=> o[h] = r[h] || "");
-      return o;
-    });
-    const wsDetail = XLSX.utils.json_to_sheet(detailRows);
-    XLSX.utils.book_append_sheet(wb, wsDetail, "明細資料");
 
     const dateStr = new Date().toISOString().slice(0,10);
     XLSX.writeFile(wb, "HPV疫苗接種統計_" + dateStr + ".xlsx");
@@ -975,6 +976,10 @@
   /* ---------------- 匯出：PDF ---------------- */
   $("btnExportPdf").addEventListener("click", async ()=>{
     if(!state.rows.length) return;
+    if(!getActiveStatFields().length){
+      alert("請至少勾選一個統計欄位後再下載");
+      return;
+    }
     const btn = $("btnExportPdf");
     const originalText = btn.textContent;
     btn.disabled = true;
